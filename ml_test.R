@@ -15,6 +15,8 @@ library(Cubist)
 library(finetune)
 library(dplyr)
 library(purrr)
+library(reshape2) 
+library(viridis) 
 
 tidymodels_prefer()
 set.seed(123)
@@ -32,11 +34,42 @@ skim(df)
 vis_missing_plot <- vis_miss(df) + ggtitle("Mapa brakujących danych")
 print(vis_missing_plot)
 
+df %>%
+  select(where(is.numeric)) %>%
+  ggpairs()
+
+ 
+
+# Wybierz tylko zmienne numeryczne
+num_df <- df %>% select(where(is.numeric))
+
+# Oblicz macierz korelacji
+cor_mat <- cor(num_df, use = "pairwise.complete.obs")
+
+# Zamień macierz na format długi
+cor_long <- melt(cor_mat)
+
+ggplot(cor_long, aes(x = Var1, y = Var2, fill = value)) +
+  geom_tile(color = "white") +
+  scale_fill_viridis(option = "C", limits = c(-1, 1)) +
+  geom_text(aes(label = round(value, 2)), color = "white", size = 3) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(title = "Mapa korelacji zmiennych numerycznych",
+       fill = "Korelacja")
 
 # Rozdzielenie ciśnienia krwi na dwie kolumny
 df <- df %>%
   separate(`Blood Pressure`, into = c("Systolic_BP", "Diastolic_BP"), sep = "/", convert = TRUE) %>%
   mutate(across(where(is.character), as.factor))
+
+df <- df %>%
+  mutate(
+    Gender = as.factor(Gender),
+    Occupation = as.factor(Occupation),
+    `BMI Category` = as.factor(`BMI Category`),
+    `Sleep Disorder` = as.factor(`Sleep Disorder`)
+    )
 
 # Rozkład zmiennej docelowej
 
@@ -49,6 +82,8 @@ ggplot(df, aes(x = `Sleep Duration`)) +
 df %>%
   select(where(is.numeric)) %>%
   ggpairs()
+
+boxplot(Age ~ Gender, data = df)
 
 # Boxploty do wykrycia wartości odstających
 df %>%
@@ -71,6 +106,36 @@ ggplot(df, aes(x = `Sleep Disorder`, y = `Quality of Sleep`, fill = `Sleep Disor
   theme_minimal() +
   labs(title = "Jakość snu a zaburzenia snu")
 
+ggplot(df, aes(x = `Sleep Disorder`, y = `Sleep Duration`, fill = `Sleep Disorder`)) +
+  geom_boxplot(alpha = 0.7) +
+  theme_minimal() +
+  labs(title = "Sleep Duration vs Sleep Disorder",
+       x = "Sleep Disorder", y = "Sleep Duration ") +
+  theme(legend.position = "none")
+
+ggplot(df, aes(x = Gender, y = `Sleep Duration`, fill = Gender)) +
+  geom_boxplot(alpha = 0.7) +
+  theme_minimal() +
+  labs(title = "Sleep Duration vs Gender",
+       x = "Gender", y = "Sleep Duration") +
+  theme(legend.position = "none")
+
+ggplot(df, aes(x = Occupation, y = `Sleep Duration`, fill = Occupation)) +
+  geom_boxplot(alpha = 0.7) +
+  theme_minimal() +
+  labs(title = "Sleep Duration vs Occupation",
+       x = "Occupation", y = "Sleep Duration") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        legend.position = "none")
+
+ggplot(df, aes(x = `BMI Category`, y = `Sleep Duration`, fill = `BMI Category`)) +
+  geom_boxplot(alpha = 0.7) +
+  theme_minimal() +
+  labs(title = "Sleep Duration vs BMI Category",
+       x = "BMI Category", y = "Sleep Duration") +
+  theme(legend.position = "none")
+
+
 # Wpływ zawodu na stres i aktywność
 ggplot(df, aes(x = `Occupation`, y = `Stress Level`, fill = `Occupation`)) +
   geom_boxplot() +
@@ -83,6 +148,17 @@ ggplot(df, aes(x = `Occupation`, y = `Physical Activity Level`, fill = `Occupati
   theme_minimal() +
   labs(title = "Aktywność fizyczna w różnych zawodach") +
   theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+df %>%
+  ggplot(aes(
+    x = `Sleep Duration`,
+    y = `Quality of Sleep`,
+    col = `Sleep Disorder`,
+    group = `Sleep Disorder`
+  )) +
+  geom_point() +
+  geom_smooth(method = lm, se = F) +
+  scale_color_viridis_d(option = "C", end = .9)
 
 #Daily Steps są nieistotne(związane z aktywnością fizyczną)
 #Nie ma braków danych
@@ -100,12 +176,13 @@ df <- df %>% drop_na()
 split <- initial_split(df, prop = 0.8, strata = `Sleep Duration`)
 train <- training(split)
 test <- testing(split)
-folds <- vfold_cv(train, v = 5,repeats = 5)
+folds <- vfold_cv(train, v = 10,repeats = 5)
 
 # Przepisy (interakcje te które zkorelowane)
 
-# Przepis bazowy: dummy + normalizacja
+# Przepis bazowy:
 rec_base <- recipe(`Sleep Duration` ~ ., data = train) %>%
+  step_rm(`Stress Level`,`Diastolic_BP`) %>%
   update_role(`Person ID`, new_role = "ID") %>%
   step_dummy(all_nominal_predictors()) %>%
   step_zv(all_predictors()) %>%
@@ -113,17 +190,19 @@ rec_base <- recipe(`Sleep Duration` ~ ., data = train) %>%
 
 # Przepis z interakcjami 1
 rec_interact <- recipe(`Sleep Duration` ~ ., data = train) %>%
+  step_rm(`Diastolic_BP`) %>%
   update_role(`Person ID`, new_role = "ID") %>%
   step_dummy(all_nominal_predictors()) %>%
-  step_interact(terms = ~ `Quality of Sleep`:`Stress Level` ) %>%
+  step_interact(terms = ~ `Quality of Sleep`:`Stress Level`) %>%
   step_zv(all_predictors()) %>%
   step_normalize(all_numeric_predictors())
 
 # Przepis z interakcjami 2
 rec_interact2 <- recipe(`Sleep Duration` ~ ., data = train) %>%
+  step_rm(`Stress Level`,`Diastolic_BP`) %>%
   update_role(`Person ID`, new_role = "ID") %>%
   step_dummy(all_nominal_predictors()) %>%
-  step_interact(terms = ~ `Stress Level`:`Physical Activity Level` + `Quality of Sleep`:`Sleep Disorder_None` + `Quality of Sleep`:`Sleep Disorder_Sleep.Apnea`) %>%
+  step_interact(terms = ~ `Quality of Sleep`:starts_with("Occupation_") + `Quality of Sleep`:`Sleep Disorder_None` + `Quality of Sleep`:`Sleep Disorder_Sleep.Apnea` + `Physical Activity Level`:starts_with("BMI Category_")) %>%
   step_zv(all_predictors()) %>%
   step_normalize(all_numeric_predictors())
 
@@ -433,22 +512,71 @@ all_fit_metrics <-
   )    
 all_fit_metrics
 
+all_fit_metrics_sorted <- map(
+  all_fit_metrics,
+  ~ arrange(.x, desc(.estimate))
+)
+
+all_fit_metrics_by_metric <- map(
+  all_fit_metrics,
+  ~ group_split(.x, .metric)
+)
+all_fit_metrics_sorted <- map(
+  all_fit_metrics_by_metric,
+  ~ map(.x, ~ arrange(.x, .estimate))
+)
+
+all_fit_metrics_sorted
+all_fit_metrics_by_metric
+
 #baseRanger
 c("mae", "rmse", "rsq") |> 
   map_dfr(
     \(x) 
     tune_result |> 
-      extract_workflow_set_result(id = "base_rf") |> 
+      extract_workflow_set_result(id = "base_cubist") |> 
       select_best(metric = x), .id = ".metric") |> 
   gt::gt()
 
 all_fit_metrics[["base_rf"]] |>                              # Zmień model ...
-  filter(.metric == "rsq") |>                               # Zmień statystykę rsq, mae 
+  filter(.metric == "mae") |>                               # Zmień statystykę rsq, mae 
   ggplot(aes(trees, .estimate, color = factor(min_n))) +
   geom_point() +
   facet_wrap(~mtry) +
   scale_x_continuous(limits = c(0, 300), breaks = seq(0, 300, 50)) +
   ggtitle(label = "ranger")
+
+c("mae", "rmse", "rsq") |> 
+  map_dfr(
+    \(x) 
+    tune_result |> 
+      extract_workflow_set_result(id = "base_cubist") |> 
+      select_best(metric = x), .id = ".metric") |> 
+  gt::gt()
+
+all_fit_metrics[["base_cubist"]] |>                               # Zmień model ...
+  filter(.metric == "rmse") |>                               # Zmień statystykę rsq, mae 
+  ggplot(aes(committees, .estimate, color = factor(neighbors))) +
+  geom_point() +
+  facet_wrap(~neighbors) +
+  scale_x_continuous(limits = c(0, 100), breaks = seq(0, 100, 20), expand = c(0, 0)) +
+  ggtitle(label = "Cubist")
+
+c("mae", "rmse", "rsq") |> 
+  map_dfr(
+    \(x) 
+    tune_result |> 
+      extract_workflow_set_result(id = "base_xgb") |> 
+      select_best(metric = x) |>
+      mutate(.metric = x)) |> 
+  gt::gt()
+
+all_fit_metrics[["base_xgb"]] |>                                # Zmień model ...
+  filter(.metric == "rmse") |>                               # Zmień statystykę rsq, mae 
+  ggplot(aes(trees, .estimate, color = factor(min_n))) +
+  geom_point() +
+  facet_wrap(~tree_depth) +
+  labs(title =  "xgb", color = "min_n", y = "rmse")
 
 # Najlepszy model na zbiorze testowym
 
@@ -494,9 +622,46 @@ test_metrics_df %>%
 # Wszystkie predykcje razem w jednej ramce
 all_test_preds <- bind_rows(test_preds_list)
 
-all_test_preds %>% 
-  filter(wflow_id == "base_rf") %>% 
-  head(20)
+df_plot <- all_test_preds %>% 
+  filter(wflow_id == "base_ridge")
+
+df_plot
+
+ggplot(df_plot, aes(x = `Sleep Duration`, y = .pred)) +
+  geom_point(aes(color = .pred - `Sleep Duration`), size = 3) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "red") +
+  scale_color_gradient2(low = "blue", mid = "grey80", high = "darkred", midpoint = 0) +
+  labs(
+    title = "Porównanie wartości rzeczywistych i predykcji",
+    x = "Prawdziwa wartość",
+    y = "Predykcja",
+    color = "Błąd (pred - real)"
+  ) +
+  theme_minimal()
+
+df_plot <- all_test_preds %>%
+  separate(wflow_id, into = c("feature_type", "model_type"), sep = "_", remove = FALSE)
+
+# Podstawowy wykres dla wszystkich kombinacji, facety po typie feature i modelu
+ggplot(df_plot, aes(x = `Sleep Duration`, y = .pred)) +
+  geom_point(aes(color = .pred - `Sleep Duration`), size = 2) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "red") +
+  scale_color_gradient2(
+    low = "blue", mid = "grey80", high = "darkred", midpoint = 0
+  ) +
+  labs(
+    title = "Porównanie wartości rzeczywistych i predykcji",
+    x = "Prawdziwa wartość",
+    y = "Predykcja",
+    color = "Błąd (pred - real)"
+  ) +
+  facet_grid(feature_type ~ model_type) +   # rzędy = typy danych, kolumny = modele
+  theme_minimal() +
+  theme(
+    strip.text = element_text(size = 12, face = "bold"),
+    plot.title = element_text(size = 14, face = "bold", hjust = 0.5)
+  )
+
 
 #Najlepsze wyniki base_cubist
 #Interakcje między zmiennymi nie wpłyneły znacząco na poprawe modelu
